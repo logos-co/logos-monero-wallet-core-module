@@ -33,6 +33,8 @@ target_compile_definitions(monero_wallet_core_module_module_plugin
     PRIVATE MONERO_WALLET_CORE_VERSION="${MONERO_WALLET_CORE_VERSION}"
             MONERO_C_VERSION="0.18.5.3-RC1")
 
-if(NOT APPLE AND NOT WIN32)
+if(WIN32)
+    target_link_libraries(monero_wallet_core_module_module_plugin PRIVATE ws2_32 iphlpapi)
+elseif(NOT APPLE)
     target_link_libraries(monero_wallet_core_module_module_plugin PRIVATE stdc++ m pthread)
 endif()
