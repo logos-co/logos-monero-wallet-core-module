@@ -1,6 +1,7 @@
 #include "wallet_runtime.h"
 
 #include <cctype>
+#include <cerrno>
 #include <set>
 #include "address_check.h"
 
@@ -8,12 +9,26 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <random>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <iphlpapi.h>
+#include <vector>
+#else
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
-#include <filesystem>
-#include <random>
+#endif
 
 extern "C" {
 #include "monero_wallet2_api_c.h"
@@ -147,6 +162,87 @@ constexpr std::chrono::seconds kProbeEvery{3};
 // On Tor the node module is asked again this often: it re-picks a seeded onion that stopped answering.
 constexpr std::chrono::seconds kTorAskEvery{60};
 
+#ifdef _WIN32
+// This process's sockets connected to host:port, shut when `drop`. wallet2 cannot abandon a
+// request, and a node that trickles its batch keeps every read inside the timeout; wallet2 takes
+// the drop as a network error.
+int socketsTo(const std::string& hostport, bool drop) {
+    static const bool wsaReady = [] {
+        WSADATA wsa{};
+        return WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
+    }();
+    if (!wsaReady) return 0;
+
+    const auto colon = hostport.rfind(':');
+    if (colon == std::string::npos) return 0;
+    std::string host = hostport.substr(0, colon);
+    if (host.size() > 1 && host.front() == '[' && host.back() == ']') host = host.substr(1, host.size() - 2);
+    addrinfo hints{};
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* found = nullptr;
+    if (getaddrinfo(host.c_str(), hostport.substr(colon + 1).c_str(), &hints, &found) != 0) return 0;
+
+    int n = 0;
+    const DWORD pid = GetCurrentProcessId();
+
+    auto fetchTable = [&](ULONG family, std::vector<BYTE>& buf) -> bool {
+        ULONG size = 0;
+        DWORD rc = GetExtendedTcpTable(nullptr, &size, FALSE, family, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
+        for (int attempt = 0; rc == ERROR_INSUFFICIENT_BUFFER && size > 0 && attempt < 3; ++attempt) {
+            buf.resize(size);
+            rc = GetExtendedTcpTable(buf.data(), &size, FALSE, family, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
+        }
+        return rc == NO_ERROR && !buf.empty();
+    };
+
+    std::vector<BYTE> buf;
+    if (fetchTable(AF_INET, buf)) {
+        const auto* tbl = reinterpret_cast<const MIB_TCPTABLE_OWNER_PID*>(buf.data());
+        for (DWORD i = 0; i < tbl->dwNumEntries; ++i) {
+            const auto& row = tbl->table[i];
+            if (row.dwOwningPid != pid || row.dwState != MIB_TCP_STATE_ESTAB) continue;
+            const uint16_t port = static_cast<uint16_t>(row.dwRemotePort);
+            for (const addrinfo* a = found; a; a = a->ai_next) {
+                if (a->ai_family != AF_INET) continue;
+                const auto* q = reinterpret_cast<const sockaddr_in*>(a->ai_addr);
+                if (port == q->sin_port && row.dwRemoteAddr == q->sin_addr.s_addr) {
+                    if (drop) {
+                        MIB_TCPROW del{};
+                        del.dwState = MIB_TCP_STATE_DELETE_TCB;
+                        del.dwLocalAddr = row.dwLocalAddr;
+                        del.dwLocalPort = row.dwLocalPort;
+                        del.dwRemoteAddr = row.dwRemoteAddr;
+                        del.dwRemotePort = row.dwRemotePort;
+                        SetTcpEntry(&del);
+                    }
+                    ++n;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (fetchTable(AF_INET6, buf)) {
+        const auto* tbl = reinterpret_cast<const MIB_TCP6TABLE_OWNER_PID*>(buf.data());
+        for (DWORD i = 0; i < tbl->dwNumEntries; ++i) {
+            const auto& row = tbl->table[i];
+            if (row.dwOwningPid != pid || row.dwState != MIB_TCP_STATE_ESTAB) continue;
+            const uint16_t port = static_cast<uint16_t>(row.dwRemotePort);
+            for (const addrinfo* a = found; a; a = a->ai_next) {
+                if (a->ai_family != AF_INET6) continue;
+                const auto* q = reinterpret_cast<const sockaddr_in6*>(a->ai_addr);
+                if (port == q->sin6_port && std::memcmp(row.ucRemoteAddr, &q->sin6_addr, sizeof q->sin6_addr) == 0) {
+                    ++n;
+                    break;
+                }
+            }
+        }
+    }
+
+    freeaddrinfo(found);
+    return n;
+}
+#else
 bool samePeer(const sockaddr_storage& peer, const sockaddr* a) {
     if (peer.ss_family != a->sa_family) return false;
     if (a->sa_family == AF_INET) {
@@ -186,6 +282,7 @@ int socketsTo(const std::string& hostport, bool drop) {
     freeaddrinfo(found);
     return n;
 }
+#endif
 
 } // namespace
 
