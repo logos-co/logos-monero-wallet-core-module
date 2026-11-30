@@ -1,0 +1,96 @@
+name: monero_wallet_core_module deletes a wallet's files, and only when nothing holds it
+project_name: logos-monero-wallet-core-module
+
+# Same harness rules as wallet-core-stagenet.test.yaml: every build is a flake URL (CI pins
+# {release} to the commit under test with --release-for), `#install` stages one module so the node
+# module and tor_module are staged alongside, and the shell is POSIX (dash on the Linux runner).
+
+intro: |
+  Creates a stagenet wallet through the ticket protocol, then exercises deleteWallet: refused while
+  the wallet is open, refused for a name that could reach outside the wallets directory, and, once
+  the wallet is closed, its three files removed (the keys file last) so that listWallets no longer
+  returns it and the name can be created again. No funds are involved.
+
+sections:
+  - title: "Build the engine, its node dependency, and the runtime"
+    steps:
+      - title: "Build and stage both modules"
+        run: |
+          set -eu
+          nix build 'github:logos-co/logos-logoscore-cli{release}#ctl-bundle-dir' --out-link ./logos
+          nix build 'github:logos-co/logos-monero-node-module{release}#install-portable' --no-write-lock-file -o result-node
+          nix build 'github:logos-co/logos-monero-wallet-core-module{release}#install-portable' --no-write-lock-file -o result-core
+          nix build 'github:logos-co/logos-tor-module{release}#install-portable' --no-write-lock-file -o result-tor
+          mkdir -p tree/modules
+          cp -rL result-node/modules/* result-core/modules/* result-tor/modules/* tree/modules/
+          chmod -R u+w tree
+          ls tree/modules
+        code_block: |
+          nix build 'github:logos-co/logos-logoscore-cli#ctl-bundle-dir' --out-link ./logos
+          nix build 'github:logos-co/logos-monero-node-module#install-portable' -o result-node
+          nix build 'github:logos-co/logos-monero-wallet-core-module#install-portable' -o result-core
+          nix build 'github:logos-co/logos-tor-module#install-portable' -o result-tor
+          mkdir -p tree/modules
+          cp -rL result-node/modules/* result-core/modules/* result-tor/modules/* tree/modules/
+          chmod -R u+w tree
+        expect_contains: ["monero_node_module", "monero_wallet_core_module", "tor_module"]
+
+  - title: "Delete a wallet"
+    steps:
+      - title: "Create one, try to delete it open, close it, delete it, and create the name again"
+        run: |
+          set -eu
+          export LOGOSCTL_CONFIG_DIR="$PWD/session"
+          rm -rf "$LOGOSCTL_CONFIG_DIR"; mkdir -p "$LOGOSCTL_CONFIG_DIR" home
+          C=./logos/bin/logosctl
+          printf 'modules_dirs: [%s]\n' "$PWD/tree/modules" | $C daemon config set - > /dev/null
+          HOME="$PWD/home" $C daemon start --detach
+          trap './logos/bin/logosctl daemon stop > /dev/null 2>&1 || true' EXIT
+          # Every connection direct ("Use Tor for" Nothing): a callers.json admits logosctl.
+          $C module load monero_node_module; sleep 1
+          printf '%s\n' '{"allowHost":true}' > "$(ls -d "$LOGOSCTL_CONFIG_DIR"/data/monero_node_module/*/ | head -1)callers.json"
+          $C module unload monero_node_module; sleep 1
+          $C module load monero_wallet_core_module
+          $C call monero_node_module set_tor_use stagenet none > /dev/null
+          $C call monero_node_module init_defaults > /dev/null
+          health=$($C call monero_node_module node_health stagenet)
+          case "$health" in
+            *'\"reachable\":true'*) ;;
+            *)
+              for u in http://node3.monerodevs.org:38089 http://node.monerodevs.org:38089; do
+                $C call monero_node_module set_node_config stagenet "str:{\"url\":\"$u\"}" > /dev/null
+                health=$($C call monero_node_module node_health stagenet)
+                case "$health" in *'\"reachable\":true'*) break;; esac
+              done
+              ;;
+          esac
+          # job <kind> <json params>: start a ticket and wait for it to settle.
+          job() {
+            j=$($C call monero_wallet_core_module startJob "$1" "json:$2")
+            id=$(printf '%s' "$j" | python3 -c 'import json,sys;print(json.load(sys.stdin)["result"]["value"]["jobId"])')
+            rcpt=$(printf '%s' "$j" | python3 -c 'import json,sys;print(json.load(sys.stdin)["result"]["value"]["receipt"])')
+            for i in $(seq 1 60); do
+              s=$($C call monero_wallet_core_module jobStatus "$id" "$rcpt")
+              case "$s" in *'"done"'*|*'"failed"'*) break;; esac
+              sleep 2
+            done
+            echo "$1: $s"
+          }
+          job create_wallet '{"name":"gone","password":"pw","network":"stagenet"}'
+          echo "while open: $($C call monero_wallet_core_module deleteWallet gone)"
+          echo "outside the directory: $($C call monero_wallet_core_module deleteWallet ../gone)"
+          job close_wallet '{}'
+          echo "deleted: $($C call monero_wallet_core_module deleteWallet gone)"
+          echo "files left: [$(find "$LOGOSCTL_CONFIG_DIR/data" -name 'gone*' | wc -l | tr -d ' ')]"
+          echo "listed: $($C call monero_wallet_core_module listWallets)"
+          echo "again: $($C call monero_wallet_core_module deleteWallet gone)"
+          job create_wallet '{"name":"gone","password":"pw2","network":"stagenet"}'
+          $C daemon stop
+        expect_contains:
+          - 'while open: {"method":"deleteWallet","module":"monero_wallet_core_module","result":{"error":"close the wallet first"'
+          - 'outside the directory: {"method":"deleteWallet","module":"monero_wallet_core_module","result":{"error":"bad wallet name"'
+          - '"removed":["gone","gone.address.txt","gone.keys"]'
+          - 'files left: [0]'
+          - 'listed: {"method":"listWallets","module":"monero_wallet_core_module","result":[]'
+          - '"error":"no such wallet: gone"'
+          - 'create_wallet: {"method":"jobStatus","module":"monero_wallet_core_module","result":{"error":"","ok":true,"progress":null,"state":"done"}'
