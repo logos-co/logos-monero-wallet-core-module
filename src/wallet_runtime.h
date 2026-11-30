@@ -52,6 +52,7 @@ public:
     nlohmann::json revealViewKey(const std::string& password);
     nlohmann::json listWallets();
     bool walletExists(const std::string& name);
+    nlohmann::json deleteWallet(const std::string& name);
 
     /// Store, close, and join the worker. Bounded; idempotent.
     void shutdown();

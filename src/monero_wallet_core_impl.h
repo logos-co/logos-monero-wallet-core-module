@@ -111,6 +111,13 @@ public:
     LogosList listWallets();
     bool walletExists(const std::string& name);
 
+    /// Delete a wallet's files for good: `<name>`, `<name>.address.txt`, then `<name>.keys`.
+    /// Refused while that wallet is open, opening or closing, or while any queued or running job
+    /// names it. Permanent by design: the money stays on the chain, and only the recovery phrase
+    /// (or the keys) reaches it again. The keys file goes last, so a failure part-way leaves the
+    /// wallet listed and the deletion can be retried. Returns `{ name, removed: [file names] }`.
+    StdLogosResult deleteWallet(const std::string& name);
+
     /// This module's version and the pinned monero_c / Monero version.
     LogosMap libraryVersion();
 

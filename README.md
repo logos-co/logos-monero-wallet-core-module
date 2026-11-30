@@ -18,6 +18,12 @@ they are **tickets** served by a worker thread: `startJob(kind, params)` → `jo
 `dispose_transaction`, `change_password`. Reads (`status`, `balance`, `address`, `subaddresses`,
 `history`, `addressValid`, …) answer directly. Amounts are **decimal strings of atomic units**.
 
+`deleteWallet(name)` removes a wallet's files for good, answering directly: `<name>`,
+`<name>.address.txt`, then `<name>.keys` last, so a failure part-way leaves the wallet listed and
+the call can be retried. It is refused while that wallet is open, opening or closing, or while a
+queued or running job names it. The money stays on the chain; only the recovery phrase (or the
+keys) reaches it again, so the caller warns first.
+
 The node module (`monero_node_module`) owns the daemon endpoint and proxy policy; this module
 reads it (`effective_node`) right before `init`. In local mode that is the node `monerod_module`
 runs on this device: loopback, so trusted. A network marked `proxyRequired` with no proxy **refuses to
