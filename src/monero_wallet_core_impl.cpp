@@ -101,6 +101,7 @@ StdLogosResult MoneroWalletCoreImpl::revealSeed(const std::string& password) { r
 StdLogosResult MoneroWalletCoreImpl::revealViewKey(const std::string& password) { return fromJson(m_rt->revealViewKey(password)); }
 LogosList MoneroWalletCoreImpl::listWallets() { return m_rt->listWallets(); }
 bool MoneroWalletCoreImpl::walletExists(const std::string& name) { return m_rt->walletExists(name); }
+StdLogosResult MoneroWalletCoreImpl::deleteWallet(const std::string& name) { return fromJson(m_rt->deleteWallet(name)); }
 
 LogosMap MoneroWalletCoreImpl::libraryVersion() {
     return json{{"module", MONERO_WALLET_CORE_VERSION}, {"monero_c", MONERO_C_VERSION},

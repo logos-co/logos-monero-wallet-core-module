@@ -1102,6 +1102,44 @@ bool WalletRuntime::walletExists(const std::string& name) {
     return MONERO_WalletManager_walletExists(m_wm, walletPath(name).c_str());
 }
 
+// Serialised against the worker by m_qmu: a job is marked running under it, so while it is held no
+// job can start on this wallet between the checks and the removal. Lock order: m_qmu, then
+// m_stateMu (nothing takes them the other way round).
+json WalletRuntime::deleteWallet(const std::string& name) {
+    if (name.empty() || name.find('/') != std::string::npos || name.find('\\') != std::string::npos
+        || name.find(':') != std::string::npos || name.find("..") != std::string::npos)
+        return err("bad wallet name");
+    std::lock_guard<std::mutex> q(m_qmu);
+    for (const auto& [id, j] : m_jobs) {
+        const auto n = j->params.is_object() ? j->params.find("name") : j->params.end();
+        if ((j->state == "queued" || j->state == "running") && n != j->params.end() && n->is_string() && *n == name)
+            return err("the wallet is busy: " + j->kind + " is in progress");
+    }
+    std::string dir;
+    {
+        std::lock_guard<std::mutex> g(m_stateMu);
+        dir = m_walletsDir;
+        // Opening is the running job above; open, syncing and closing all hold the name.
+        if (m_state != State::NoWallet && m_walletName == name)
+            return err("close the wallet first");
+    }
+    if (dir.empty()) return err("module context not ready (no wallets directory)");
+    const fs::path base = fs::path(dir) / name;
+    std::error_code ec;
+    if (!fs::is_regular_file(fs::path(base.string() + ".keys"), ec)) return err("no such wallet: " + name);
+
+    json removed = json::array();
+    for (const char* suffix : {"", ".address.txt", ".keys"}) {
+        const fs::path f(base.string() + suffix);
+        ec.clear();
+        if (!fs::exists(f, ec)) continue;
+        if (!fs::remove(f, ec) || ec)
+            return err("could not delete " + f.filename().string() + (ec ? ": " + ec.message() : std::string()));
+        removed.push_back(f.filename().string());
+    }
+    return json{{"ok", true}, {"result", json{{"name", name}, {"removed", removed}}}};
+}
+
 void WalletRuntime::shutdown() {
     {
         std::lock_guard<std::mutex> g(m_qmu);
