@@ -510,11 +510,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1793399121,
-        "narHash": "sha256-nEajzuaZt+wZWa4m6LNLuaJtnw+GQKodaACNA6QISLg=",
+        "lastModified": 1797277090,
+        "narHash": "sha256-vgS47rIYZPmKHOMEexGsuomhO09oVv5VtNyx8XxyKmg=",
         "owner": "logos-co",
         "repo": "logos-monero-nix",
-        "rev": "f8aa90321fdd13170c9ab8c493e90839d14c34b4",
+        "rev": "52b59bc343ac3e2fbf55020254a762fc9fc343e6",
         "type": "github"
       },
       "original": {
